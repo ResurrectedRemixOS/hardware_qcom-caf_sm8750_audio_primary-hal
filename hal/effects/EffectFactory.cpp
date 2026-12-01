@@ -193,15 +193,29 @@ ndk::ScopedAStatus Factory::createEffect(const AudioUuid& in_impl_uuid,
 
 ndk::ScopedAStatus Factory::destroyEffectImpl_l(const std::shared_ptr<IEffect>& in_handle) {
     std::weak_ptr<IEffect> wpHandle(in_handle);
-    // find the effect entry with key (std::weak_ptr<IEffect>)
-    if (auto effectIt = mEffectMap.find(wpHandle); effectIt != mEffectMap.end()) {
+    auto effectIt = mEffectMap.find(wpHandle);
+    if (effectIt == mEffectMap.end()) {
+        // Binder transactions may return a proxy with a different shared_ptr owner.
+        ndk::SpAIBinder handleBinder = in_handle->asBinder();
+        for (auto candidate = mEffectMap.begin(); candidate != mEffectMap.end(); ++candidate) {
+            const auto* candidateBinder = candidate->second.second.get();
+            if (!AIBinder_lt(candidateBinder, handleBinder.get()) &&
+                !AIBinder_lt(handleBinder.get(), candidateBinder)) {
+                effectIt = candidate;
+                break;
+            }
+        }
+    }
+    if (effectIt != mEffectMap.end()) {
+        auto effectHandle = effectIt->first.lock();
+        RETURN_IF(!effectHandle, EX_ILLEGAL_STATE, "effectInstanceExpired");
         auto& uuid = effectIt->second.first;
         // find implementation library with UUID
         if (auto libIt = mEffectLibMap.find(uuid); libIt != mEffectLibMap.end()) {
             auto& interface = std::get<kMapEntryInterfaceIndex>(libIt->second);
             RETURN_IF(!interface || !interface->destroyEffectFunc, EX_NULL_POINTER,
                       "dlNulldestroyEffectFunc");
-            RETURN_IF_BINDER_EXCEPTION(interface->destroyEffectFunc(in_handle));
+            RETURN_IF_BINDER_EXCEPTION(interface->destroyEffectFunc(effectHandle));
         } else {
             LOG(ERROR) << __func__ << ": UUID " << uuid.toString() << " does not exist in libMap!";
             return ndk::ScopedAStatus::fromExceptionCode(EX_ILLEGAL_ARGUMENT);
